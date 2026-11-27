@@ -100,8 +100,20 @@ class Project:
 
     @classmethod
     def load(cls, path: str | Path):
-        """从 .ccproj 文件加载项目。"""
-        text = Path(path).read_text(encoding="utf-8")
+        """从项目文件加载。兼容 UTF-8（含 BOM）、GBK 与 UTF-16，避免旧文件解码失败打不开。"""
+        raw = Path(path).read_bytes()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16")
+        else:
+            text = None
+            for enc in ("utf-8-sig", "gbk"):
+                try:
+                    text = raw.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                raise ValueError("无法识别文件编码，请另存为 UTF-8 后重试")
         proj = cls.from_text(text)
         proj.path = Path(path)
         return proj

@@ -46,6 +46,19 @@ def _setup_crash_logging():
     threading.excepthook = _thread_hook
 
 
+def _project_arg(argv):
+    """从命令行参数中找出要打开的项目文件（双击 .incode 时系统会把路径作为参数传入）。"""
+    from core.project import PROJECT_EXT
+
+    suffixes = {PROJECT_EXT.lower(), ".ccproj"}
+    for arg in argv[1:]:
+        if arg.startswith("-"):
+            continue
+        if os.path.splitext(arg)[1].lower() in suffixes and os.path.exists(arg):
+            return arg
+    return None
+
+
 def main():
     _setup_crash_logging()
     from PyQt6.QtWidgets import QApplication
@@ -64,6 +77,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("IN-code")
     win = MainWindow()
+
+    # 命令行传入项目文件（双击 .incode / .ccproj 打开）时直接载入
+    project_path = _project_arg(sys.argv)
+    if project_path:
+        win.open_project(project_path)
     icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
     if os.path.exists(icon_path):
         from PyQt6.QtGui import QIcon

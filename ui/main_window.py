@@ -276,27 +276,47 @@ class MainWindow(QMainWindow):
         self.ai_page.set_code("")
         self.trad_page.set_code("")
 
-    def _file_open(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "打开项目", "", f"IN-code 项目 (*{PROJECT_EXT})")
-        if not path:
-            return
+    def open_project(self, path: str) -> bool:
+        """打开指定项目文件并回填界面（菜单与命令行共用）。"""
         try:
-            self.project = Project.load(path)
+            project = Project.load(path)
         except (OSError, ValueError) as e:
             QMessageBox.critical(self, "打开失败", str(e))
+            return False
+        self.project = project
+        self.ai_page.set_description(project.description)
+        self.ai_page.set_code(project.generated_code)
+        self.trad_page.set_code(project.generated_code)
+        self._sync_language(project.language)
+        # 只有代码、没有自然语言描述时，AI 模式是空白页，切到传统模式才能看到内容
+        if not project.description.strip() and project.generated_code.strip() \
+                and self.stack.currentWidget() is self.ai_page:
+            self.stack.setCurrentWidget(self.trad_page)
+            self.btn_mode.setText("进入AI模式")
+            self.terminal_dock.show()
+        self._update_title()
+        return True
+
+    def _update_title(self):
+        """标题栏显示当前项目文件名，便于确认文件已载入。"""
+        name = self.project.path.name if self.project.path else ""
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} - {name}" if name
+                            else f"{APP_NAME} v{APP_VERSION}")
+
+    def _file_open(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开项目", "",
+            f"IN-code 项目 (*{PROJECT_EXT} *.ccproj);;所有文件 (*.*)")
+        if not path:
             return
-        self.ai_page.set_description(self.project.description)
-        self.ai_page.set_code(self.project.generated_code)
-        self.trad_page.set_code(self.project.generated_code)
-        self._sync_language(self.project.language)
+        self.open_project(path)
 
     def _file_save(self, save_as=False):
         self._collect_project()
         if save_as or self.project.path is None:
             path, _ = QFileDialog.getSaveFileName(
                 self, "保存项目", f"untitled{PROJECT_EXT}",
-                f"IN-code 项目 (*{PROJECT_EXT})")
+                f"IN-code 项目 (*{PROJECT_EXT});;所有文件 (*.*)")
             if not path:
                 return
             self.project.path = Path(path)
@@ -306,6 +326,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "保存失败", "没有写入权限，请更换保存位置")
         except OSError as e:
             QMessageBox.critical(self, "保存失败", str(e))
+        self._update_title()
 
     def _collect_project(self):
         """把界面内容收集进项目对象。"""
