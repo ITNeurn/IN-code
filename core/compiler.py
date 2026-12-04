@@ -162,11 +162,16 @@ class RunWorker(QThread):
     done = pyqtSignal(int)
     failed = pyqtSignal(str)
 
-    def __init__(self, code: str, language: str, parent=None):
+    def __init__(self, code: str, language: str, parent=None, src_dir: str | None = None,
+                 src_name: str | None = None):
         super().__init__(parent)
         self.code = code
         self.language = language
         self._proc: subprocess.Popen | None = None
+        # H5 运行时的输出目录：优先用用户源码所在目录（让相对资源路径生效），
+        # 但写到 _incode_preview.html 临时副本，不覆盖用户原文件
+        self._h5_dir = Path(src_dir) if src_dir else SRC_DIR
+        self._h5_name = "_incode_preview.html"
 
     # ------------------------------------------------------------ 主流程
     def run(self):
@@ -260,7 +265,8 @@ class RunWorker(QThread):
     # ------------------------------------------------------------ H5
     def _run_h5(self):
         import webbrowser
-        page = SRC_DIR / "index.html"
+        self._h5_dir.mkdir(parents=True, exist_ok=True)
+        page = self._h5_dir / self._h5_name
         page.write_text(self.code, encoding="utf-8")
         webbrowser.open(page.as_uri())
         self.output.emit(f"已在默认浏览器中打开：{page}\n")

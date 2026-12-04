@@ -609,16 +609,113 @@ class MainWindow(QMainWindow):
         self._lib_worker.start()
 
     def _start_run(self, code: str):
+        # 运行前剥离误粘贴的 markdown 围栏（```python 等），避免 SyntaxError
+        from core.ai_client import strip_code_fence
+        code = strip_code_fence(code)
+        if code != getattr(self, "_last_run_code", None):
+            # 剥掉了围栏：同步回编辑器，保持显示与运行一致
+            self.trad_page.set_code(code)
+        # H5 运行目录：用户打开的 .html 所在目录（让相对资源路径生效），文件名固定 _incode_preview.html
+        h5_dir = None
+        if self._current_lang() == "h5" and self.project.path:
+            if self.project.path.suffix.lower() == ".html":
+                h5_dir = str(self.project.path.parent)
         # 运行后自动弹出终端显示输出（两种模式都弹出）
         self.terminal_dock.show()
         self.terminal.append_line("—— 开始运行 ——")
-        self._run_worker = RunWorker(code, self._current_lang(), self)
+        self._last_run_code = code          # 供运行结束后 AI 诊断用
+        self._diag_round = 0                # 本次运行的自动诊断轮数（防死循环）
+        self._run_worker = RunWorker(code, self._current_lang(), self, src_dir=h5_dir)
         self._run_worker.output.connect(self.terminal.append)
         self._run_worker.line_changed.connect(self._on_line_changed)
-        self._run_worker.done.connect(
-            lambda c: self.terminal.append_line(f"—— 运行结束（退出码 {c}）——"))
+        self._run_worker.done.connect(self._on_run_done)
         self._run_worker.failed.connect(self._on_run_failed)
         self._run_worker.start()
+
+    def _on_run_done(self, exit_code: int):
+        """运行结束：打印退出码，非 0 时自动请 AI 诊断报错（两种模式都生效）。"""
+        self.terminal.append_line(f"—— 运行结束（退出码 {exit_code}）——")
+        if exit_code == 0:
+            return
+        # 失败自动诊断：最多 2 轮，避免死循环
+        if self._diag_round >= 2:
+            self.terminal.append_line("[诊断] 已自动尝试修复 2 轮仍失败，请人工查看终端输出。")
+            return
+        self._diag_round += 1
+        self._diagnose_run_error()
+
+    def _diagnose_run_error(self):
+        """把代码 + 终端输出交给 AI，请它判断是缺库（装库后重跑）还是代码错误（修代码后重跑）。
+        缺库类报错（ModuleNotFoundError / ImportError / No module named）先本地直接匹配装库，
+        不依赖 AI——这类错误是确定性的，问 AI 反而慢且可能失败。"""
+        code = getattr(self, "_last_run_code", "")
+        if not code.strip():
+            return
+        term = self.terminal.text()
+
+        # 1) 本地直接识别缺库错误（优先，不走 AI）
+        pkg = self._detect_missing_package(term, code)
+        if pkg:
+            self.terminal.append_line(f"[诊断] 检测到缺少库：{pkg}，自动安装…")
+            self._auto_install_and_retry([pkg], code)
+            return
+
+        # 2) 其他错误（语法/逻辑/缩进/类型）才请 AI 分析
+        term_tail = term[-3000:]
+        hint = (
+            "这是一段已运行过的代码，运行失败（退出码非 0）。"
+            "请根据【终端输出】判断问题原因并处理：\n"
+            "1) 如果是缺少第三方模块（ModuleNotFoundError / ImportError），"
+            "按 {UNX}text：（pip 包名）{UNY} 协议请求安装，安装后会自动重跑；\n"
+            "2) 如果是代码本身错误（语法、逻辑、缩进等），直接输出修正后的完整可运行代码；\n"
+            "3) 不要重复输出已修复正常的部分，直接给最终版。"
+        )
+        self.terminal.append_line("[诊断] 正在请 AI 分析报错…")
+        self._diag_worker = AIWorker(
+            self.settings,
+            f"【代码】\n{code}\n\n【终端输出】\n{term_tail}",
+            self._current_lang(), self, extra_hint=hint)
+        self._diag_worker.finished_ok.connect(self._on_diag_done)
+        self._diag_worker.start()
+
+    @staticmethod
+    def _detect_missing_package(terminal_text: str, code: str) -> str | None:
+        """从终端报错文本里直接识别缺失的第三方库，返回 pip 包名（无法识别返回 None）。
+        匹配的典型行：
+          ModuleNotFoundError: No module named 'pygame'
+          ImportError: No module named 'cv2'
+          ImportError: DLL load failed while importing _ssl
+        只有当代码里真的 import 了这个模块时才认定为缺库（避免误判）。
+        """
+        import re as _re
+        from core.ai_client import MODULE_TO_PIP, _code_imports
+
+        m = _re.search(
+            r"(?:ModuleNotFoundError|ImportError)[^\n]*?No module named ['\"]([A-Za-z_][\w.]*)['\"]",
+            terminal_text)
+        if not m:
+            return None
+        mod = m.group(1).split(".")[0].lower()
+        imports = _code_imports(code)
+        if mod not in imports:
+            return None        # 报错提到的模块代码里没用到，可能是间接依赖，先不自动装
+        return MODULE_TO_PIP.get(mod, mod)   # pygame→pygame, cv2→opencv-python, 等
+
+    def _on_diag_done(self, result):
+        if result.error:
+            self.terminal.append_line(f"[诊断] AI 调用失败：{result.error}")
+            return
+        if result.packages:
+            # AI 判断为缺库：装库后重跑原代码
+            self.terminal.append_line(f"[诊断] 判定缺少库：{'、'.join(result.packages)}，自动安装…")
+            self._auto_install_and_retry(result.packages, getattr(self, "_last_run_code", ""))
+            return
+        if result.code.strip():
+            # AI 给出修正后的代码：写回编辑器并重跑
+            self.terminal.append_line("[诊断] AI 已修正代码，自动重新运行…")
+            self._apply_and_run(result.code)
+            return
+        self.terminal.append_line("[诊断] AI 未能定位问题，请人工查看终端输出。")
 
     def _on_run_failed(self, msg):
         self.terminal.append_line(f"[错误] {msg}")

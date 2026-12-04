@@ -86,6 +86,10 @@ class TerminalPanel(QWidget):
     def append_line(self, text: str):
         self.append(text.rstrip("\n") + "\n")
 
+    def text(self) -> str:
+        """取终端全部文本（供 AI 诊断运行报错）。"""
+        return self.output.toPlainText()
+
     def clear(self):
         self.output.clear()
 

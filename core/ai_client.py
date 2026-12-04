@@ -100,9 +100,19 @@ class AIResult:
 # 代码块围栏匹配（支持 ```lang、~~~lang、{lang}、[lang]、<lang> 等多种模型输出风格）
 _OPEN_FENCE = re.compile(r"^(`{3,}|~{3,})\s*[\w.+-]*\s*$")
 _CLOSE_FENCE = re.compile(r"^(`{3,}|~{3,})\s*[\w.+-]*\s*$")
-_TAG_OPEN = re.compile(r"^\{[\w.]+\}$|^\[[\w.]+\]$|^<[\w.]+>$")
-_TAG_CLOSE = re.compile(r"^\{/[\w.]+\}$|^\[/[\w.]+\]$|^</[\w.]+>$")
+# 块级标签只认 {lang} [lang] <lang> 这种"代码块包裹"，HTML 常见标签不算
+_HTML_BLOCK_TAGS = {"html", "head", "body", "style", "script", "div", "span",
+                    "p", "a", "img", "ul", "li", "table", "tr", "td", "button",
+                    "input", "form", "label", "section", "header", "footer",
+                    "main", "nav", "canvas", "svg", "link", "meta", "title",
+                    "h1", "h2", "h3", "h4", "h5", "h6"}
+_TAG_OPEN = re.compile(r"^\{[\w.]+\}$|^\[[\w.]+\]$|^<([\w.]+)>$")
+_TAG_CLOSE = re.compile(r"^\{/[\w.]+\}$|^\[/[\w.]+\]$|^</([\w.]+)>$")
 _TRAILING_TAG = re.compile(r"\s*(\{/[\w.]+\}|\[/[\w.]+\]|</[\w.]+>)\s*$")
+
+
+def _is_html_block_tag(name: str) -> bool:
+    return name.lower() in _HTML_BLOCK_TAGS
 
 
 def strip_code_fence(text: str) -> str:
@@ -110,24 +120,43 @@ def strip_code_fence(text: str) -> str:
 
     支持 ``` ```、~~~ ~~~、{lang}…{/lang}、[lang]…[/lang]、<lang>…</lang>
     等格式；对首尾残留的单独围栏行也会清理。
+    注意：HTML 代码（<head> <script> </script></body></html>）不是围栏，不能误删。
     """
     text = text.strip()
-    # 优先从三反引号围栏中提取正文（含围栏前后有说明文字的情形）
+
+    def _is_fence_open_line(line: str) -> bool:
+        line = line.strip()
+        if _OPEN_FENCE.match(line):
+            return True
+        m = re.match(r"^<([\w.]+)>$", line)
+        if m and not _is_html_block_tag(m.group(1)):
+            return True
+        return bool(re.match(r"^[\{\[][\w.]+[\}\]]$", line))
+
+    def _is_fence_close_line(line: str) -> bool:
+        line = line.strip()
+        if _CLOSE_FENCE.match(line):
+            return True
+        m = re.match(r"^</([\w.]+)>$", line)
+        if m and not _is_html_block_tag(m.group(1)):
+            return True
+        return bool(re.match(r"^[\{\[][/][\w.]+[\}\]]$", line))
+
+    # 没有任何围栏行时，原样返回（避免误剥 HTML）
+    lines = text.splitlines()
+    if not any(_is_fence_open_line(l) or _is_fence_close_line(l) for l in lines):
+        return text
+    # 优先从三反引号围栏中提取正文
     m = re.search(r"```(?:\w+)?\s*\n(.*?)```", text, re.S)
     if m:
         text = m.group(1).strip()
-    # 行级清理：去掉首尾的围栏/标签行
-    lines = text.splitlines()
-    while lines and (_OPEN_FENCE.match(lines[0].strip())
-                     or _TAG_OPEN.match(lines[0].strip())):
+        lines = text.splitlines()
+    # 行级清理：去掉首尾的围栏行
+    while lines and _is_fence_open_line(lines[0]):
         lines.pop(0)
-    while lines and (_CLOSE_FENCE.match(lines[-1].strip())
-                     or _TAG_CLOSE.match(lines[-1].strip())):
+    while lines and _is_fence_close_line(lines[-1]):
         lines.pop()
-    text = "\n".join(lines).strip()
-    # 兜底：去掉行末残留的关闭标签 {/xxx} [/xxx] </xxx>
-    text = _TRAILING_TAG.sub("", text).strip()
-    return text
+    return "\n".join(lines).strip()
 
 
 def _clean_inner(s: str) -> str:

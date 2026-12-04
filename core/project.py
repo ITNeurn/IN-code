@@ -125,7 +125,9 @@ class Project:
     @classmethod
     def load_source(cls, path: str | Path):
         """直接打开普通源码文件（.py/.c/.cpp/.java/.html）。
-        语言由扩展名推断，文件内容作为代码载入；无自然语言描述。"""
+        语言由扩展名推断，文件内容作为代码载入；无自然语言描述。
+        自动剥离 markdown 代码块围栏（```python / ```），这类文件常见于 AI 复制粘贴。"""
+        from core.ai_client import strip_code_fence
         p = Path(path)
         ext = p.suffix.lower()
         lang = EXT_LANG.get(ext, "python")
@@ -142,6 +144,7 @@ class Project:
                     continue
             if text is None:
                 raise ValueError("无法识别文件编码，请另存为 UTF-8 后重试")
+        text = strip_code_fence(text)
         proj = cls(language=lang, description="", generated_code=text.rstrip("\n"))
         proj.path = p
         return proj
