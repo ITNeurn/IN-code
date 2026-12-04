@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
                              QDialogButtonBox, QFormLayout)
 
 from config.settings import Settings, APP_NAME, APP_VERSION
-from core.project import Project, PROJECT_EXT, LANG_EXT, LANG_NAMES
+from core.project import Project, PROJECT_EXT, LANG_EXT, LANG_NAMES, EXT_LANG, SOURCE_EXTS
 from core.ai_client import AIWorker, ChatWorker
 from core.compiler import RunWorker
 from core.library_installer import LibraryInstallWorker
@@ -277,9 +277,14 @@ class MainWindow(QMainWindow):
         self.trad_page.set_code("")
 
     def open_project(self, path: str) -> bool:
-        """打开指定项目文件并回填界面（菜单与命令行共用）。"""
+        """打开指定文件并回填界面（菜单与命令行共用）。
+        .incode/.ccproj 走项目格式；.py/.c/.cpp/.java/.html 直接当源码载入。"""
+        ext = Path(path).suffix.lower()
         try:
-            project = Project.load(path)
+            if ext in SOURCE_EXTS:
+                project = Project.load_source(path)
+            else:
+                project = Project.load(path)
         except (OSError, ValueError) as e:
             QMessageBox.critical(self, "打开失败", str(e))
             return False
@@ -304,9 +309,11 @@ class MainWindow(QMainWindow):
                             else f"{APP_NAME} v{APP_VERSION}")
 
     def _file_open(self):
+        src_filter = " ".join(f"*{e}" for e in sorted(SOURCE_EXTS))
         path, _ = QFileDialog.getOpenFileName(
-            self, "打开项目", "",
-            f"IN-code 项目 (*{PROJECT_EXT} *.ccproj);;所有文件 (*.*)")
+            self, "打开", "",
+            f"IN-code 项目 (*{PROJECT_EXT} *.ccproj);;"
+            f"源码文件 ({src_filter});;所有文件 (*.*)")
         if not path:
             return
         self.open_project(path)

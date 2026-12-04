@@ -47,10 +47,10 @@ def _setup_crash_logging():
 
 
 def _project_arg(argv):
-    """从命令行参数中找出要打开的项目文件（双击 .incode 时系统会把路径作为参数传入）。"""
-    from core.project import PROJECT_EXT
+    """从命令行参数中找出要打开的文件（双击 .incode / .py / .c 等时系统会把路径作为参数传入）。"""
+    from core.project import PROJECT_EXT, SOURCE_EXTS
 
-    suffixes = {PROJECT_EXT.lower(), ".ccproj"}
+    suffixes = {PROJECT_EXT.lower(), ".ccproj"} | SOURCE_EXTS
     for arg in argv[1:]:
         if arg.startswith("-"):
             continue

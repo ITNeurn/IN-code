@@ -29,6 +29,10 @@ PROJECT_EXT = ".incode"
 # 支持的语言与源码扩展名映射
 LANG_EXT = {"python": ".py", "c": ".c", "cpp": ".cpp", "java": ".java", "h5": ".html"}
 LANG_NAMES = {"python": "Python", "c": "C", "cpp": "C++", "java": "Java", "h5": "H5"}
+# 反向：源码扩展名 → 语言（用于直接打开 .py/.c/.cpp/.java/.html）
+EXT_LANG = {v: k for k, v in LANG_EXT.items()}
+# 可直接打开的源码扩展名（双击/菜单打开）
+SOURCE_EXTS = set(EXT_LANG.keys())
 
 # 分区标记
 MARK_HEADER = "[IN-code Project v1]"
@@ -116,4 +120,28 @@ class Project:
                 raise ValueError("无法识别文件编码，请另存为 UTF-8 后重试")
         proj = cls.from_text(text)
         proj.path = Path(path)
+        return proj
+
+    @classmethod
+    def load_source(cls, path: str | Path):
+        """直接打开普通源码文件（.py/.c/.cpp/.java/.html）。
+        语言由扩展名推断，文件内容作为代码载入；无自然语言描述。"""
+        p = Path(path)
+        ext = p.suffix.lower()
+        lang = EXT_LANG.get(ext, "python")
+        raw = p.read_bytes()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16")
+        else:
+            text = None
+            for enc in ("utf-8-sig", "gbk"):
+                try:
+                    text = raw.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                raise ValueError("无法识别文件编码，请另存为 UTF-8 后重试")
+        proj = cls(language=lang, description="", generated_code=text.rstrip("\n"))
+        proj.path = p
         return proj
