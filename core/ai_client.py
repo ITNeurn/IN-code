@@ -411,8 +411,12 @@ class AIWorker(QThread):
 
 
 class ChatWorker(QThread):
-    """自由问答线程（传统模式"向AI提问"），不做代码翻译约束。"""
-    done = pyqtSignal(str)     # 回复文本
+    """自由问答线程（传统模式"向AI提问"），不做代码翻译约束。
+
+    支持流式输出：stream_delta(str) 增量推送，done(str) 推完整文本。
+    """
+    done = pyqtSignal(str)            # 完整回复文本
+    stream_delta = pyqtSignal(str)    # 流式增量
     error = pyqtSignal(str)
 
     def __init__(self, settings, question: str, parent=None):
@@ -428,39 +432,84 @@ class ChatWorker(QThread):
                     try:
                         from .local_engine import LocalEngine
                         base = LocalEngine(self.settings).start()
-                        resp = requests.post(
+                        self._stream_openai_compatible(
                             f"{base}/chat/completions",
-                            json={"model": "embedded",
-                                  "messages": [{"role": "user", "content": self.question}],
-                                  "stream": False}, timeout=1800)
-                        resp.raise_for_status()
-                        self.done.emit(resp.json()["choices"][0]["message"]["content"])
+                            headers={},
+                            payload={"model": "embedded",
+                                     "messages": [{"role": "user", "content": self.question}],
+                                     "stream": True},
+                            timeout=1800)
                         return
                     except Exception:
                         pass  # 回退 Ollama
                 host = self.settings.get("ollama_host", "http://localhost:11434").rstrip("/")
-                resp = requests.post(
+                self._stream_ollama(
                     f"{host}/api/chat",
-                    json={"model": self.settings.get("local_model", "deepseek-r1:7b"),
-                          "messages": [{"role": "user", "content": self.question}],
-                          "stream": False}, timeout=600)
-                resp.raise_for_status()
-                self.done.emit(resp.json()["message"]["content"])
+                    payload={"model": self.settings.get("local_model", "deepseek-r1:7b"),
+                             "messages": [{"role": "user", "content": self.question}],
+                             "stream": True},
+                    timeout=600)
             else:
                 api_key = self.settings.get("api_key", "").strip()
                 if not api_key:
                     raise RuntimeError("尚未配置云端 API 密钥")
                 base = self.settings.get("api_base", "https://api.deepseek.com").rstrip("/")
-                resp = requests.post(
+                self._stream_openai_compatible(
                     f"{base}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}"},
-                    json={"model": self.settings.get("cloud_model", "deepseek-chat"),
-                          "messages": [{"role": "user", "content": self.question}],
-                          "stream": False}, timeout=120)
-                resp.raise_for_status()
-                self.done.emit(resp.json()["choices"][0]["message"]["content"])
+                    payload={"model": self.settings.get("cloud_model", "deepseek-chat"),
+                             "messages": [{"role": "user", "content": self.question}],
+                             "stream": True},
+                    timeout=120)
         except Exception as e:
             self.error.emit(str(e))
+
+    # ------------------------------------------------------------------ 流式接收
+    def _stream_openai_compatible(self, url: str, headers: dict, payload: dict, timeout: int):
+        """OpenAI 兼容 SSE：data: {...}\n\n  逐行解析，提取 choices[0].delta.content。"""
+        full = []
+        resp = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
+        resp.raise_for_status()
+        for raw in resp.iter_lines(decode_unicode=True):
+            if not raw:
+                continue
+            line = raw.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                import json as _json
+                chunk = _json.loads(data)
+                delta = chunk["choices"][0].get("delta", {}).get("content", "")
+                if delta:
+                    full.append(delta)
+                    self.stream_delta.emit(delta)
+            except Exception:
+                continue
+        self.done.emit("".join(full))
+
+    def _stream_ollama(self, url: str, payload: dict, timeout: int):
+        """Ollama /api/chat 流式：每行一个 JSON，含 message.content。"""
+        full = []
+        resp = requests.post(url, json=payload, stream=True, timeout=timeout)
+        resp.raise_for_status()
+        for raw in resp.iter_lines(decode_unicode=True):
+            if not raw:
+                continue
+            try:
+                import json as _json
+                chunk = _json.loads(raw)
+                delta = chunk.get("message", {}).get("content", "")
+                if delta:
+                    full.append(delta)
+                    self.stream_delta.emit(delta)
+                if chunk.get("done"):
+                    break
+            except Exception:
+                continue
+        self.done.emit("".join(full))
 
 
 # ---------------------------------------------------------------- 辅助接口

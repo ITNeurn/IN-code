@@ -152,6 +152,7 @@ class MainWindow(QMainWindow):
         self.trad_page.edit_api.connect(self._open_model_dialog)
         self.trad_page.model_changed.connect(
             lambda m: self.settings.set("local_model", m))
+        self.trad_page.insert_to_editor.connect(self._on_insert_ai_code)
 
         self._sync_language(self.project.language)
 
@@ -757,15 +758,38 @@ class MainWindow(QMainWindow):
         self.trad_page.highlight_line(line)
 
     # ================================================================ 传统模式：向AI提问
-    def _on_ask_ai(self, question: str):
-        self.terminal_dock.show()
-        self.terminal.append_line(f"[提问] {question}")
-        self._chat_worker = ChatWorker(self.settings, question, self)
+    def _on_ask_ai(self, question: str, context: str = ""):
+        """向 AI 提问：把上下文拼到问题前面，回答流式推到右侧 AI 聊天栏。"""
+        full_prompt = question
+        if context:
+            full_prompt = f"上下文代码：\n```\n{context}\n```\n\n我的问题：{question}"
+        self.terminal.append_line(f"[提问] {question[:80]}{'...' if len(question) > 80 else ''}")
+        # 立刻开一个流式气泡
+        self.trad_page.chat_panel.start_stream_bubble()
+        self._chat_worker = ChatWorker(self.settings, full_prompt, self)
+        self._chat_worker.stream_delta.connect(
+            lambda d: self.trad_page.chat_panel.append_stream_delta(d))
         self._chat_worker.done.connect(
-            lambda r: self.terminal.append_line(f"[AI] {r}\n"))
+            lambda r: (self.trad_page.chat_panel.end_stream_bubble(),
+                       self.terminal.append_line(f"[AI] 完成（{len(r)} 字）\n")))
         self._chat_worker.error.connect(
-            lambda e: QMessageBox.critical(self, "提问失败", e))
+            lambda e: (self.trad_page.chat_panel.append_stream_delta(f"\n⚠️ 提问失败：{e}"),
+                       self.trad_page.chat_panel.end_stream_bubble()))
         self._chat_worker.start()
+
+    def _on_insert_ai_code(self, code: str):
+        """用户在 AI 聊天栏点"引用到代码"——剥离 markdown 围栏后插入编辑器。"""
+        # 简单剥离 ```lang ... ``` 围栏
+        snippet = code.strip()
+        if snippet.startswith("```"):
+            lines = snippet.split("\n")
+            # 去掉首行 ```xxx 和末行 ```
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            snippet = "\n".join(lines)
+        self.trad_page.insert_code(snippet)
 
     # ================================================================ 关闭
     def closeEvent(self, event):
