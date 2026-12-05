@@ -12,6 +12,7 @@ IN-code 独立更新器
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import threading
@@ -27,6 +28,79 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout,
 # 复用主程序的下载器和 DNS 补丁
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from core.updater import Downloader, apply_dns_override, verify_package, backup_and_stage  # noqa: E402
+
+
+def read_windows_proxy() -> str | None:
+    """读 Windows 系统代理设置（注册表 HKCU Internet Settings）。
+
+    返回 "http://127.0.0.1:7890" 形式的代理 URL；未启用返回 None。
+    HypoMux / Clash / v2ray 等工具开"系统代理"模式时都会写到这里。
+    """
+    try:
+        import winreg
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        )
+        enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
+        if not enable:
+            return None
+        server, _ = winreg.QueryValueEx(key, "ProxyServer")
+        winreg.CloseKey(key)
+        # ProxyServer 可能是 "127.0.0.1:7890" 或 "http=127.0.0.1:7890;https=..."
+        if "=" in server:
+            # 分别提取 http/https
+            parts = dict(p.split("=", 1) for p in server.split(";") if "=" in p)
+            for scheme in ("https", "http"):
+                if scheme in parts:
+                    return f"http://{parts[scheme]}"
+            return None
+        return f"http://{server}"
+    except Exception:
+        return None
+
+
+def apply_proxy_to_env():
+    """把系统代理写到环境变量，requests 自动识别。"""
+    proxy = read_windows_proxy()
+    if proxy:
+        os.environ["HTTP_PROXY"] = proxy
+        os.environ["HTTPS_PROXY"] = proxy
+        os.environ["http_proxy"] = proxy
+        os.environ["https_proxy"] = proxy
+    return proxy
+
+
+def build_mirror_urls(original_url: str) -> list[str]:
+    """把原始 GitHub 下载 URL 展开成多条镜像链路，按优先级排列。
+
+    常用 GitHub 加速镜像（国内可直连）：
+      - https://ghproxy.com/https://github.com/...
+      - https://gh-proxy.com/github.com/...
+      - https://mirror.ghproxy.com/https://github.com/...
+      - https://ghfast.top/https://github.com/...
+    """
+    urls = [original_url]   # 原始链路永远第一个尝试
+    # 只处理 github.com 的 release 下载链接
+    if "github.com" not in original_url:
+        return urls
+
+    # 把原始 URL 变形
+    u = original_url
+    mirrors = [
+        "https://ghproxy.com/",
+        "https://mirror.ghproxy.com/",
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+    ]
+    for prefix in mirrors:
+        if "gh-proxy.com" in prefix:
+            # gh-proxy.com 格式不同：直接接 github.com
+            urls.append(prefix + u)
+        else:
+            # 其他代理：https://ghproxy.com/https://github.com/...
+            urls.append(prefix + u)
+    return urls
 
 
 class UpdateThread(QThread):
@@ -53,19 +127,39 @@ class UpdateThread(QThread):
             staging.mkdir(parents=True, exist_ok=True)
             pkg = staging / "update.zip"
 
-            # ---- 下载 ----
-            self.stage.emit("正在下载更新包…")
-            last = [0.0]
-            def _progress(done: int, total: int):
-                now = time.monotonic()
-                if done < total and now - last[0] < 0.1:
-                    return
-                last[0] = now
-                self.progress.emit(done, total)
+            # 多链路自动切换：原始链路失败时尝试镜像
+            urls = build_mirror_urls(self.url)
+            last_error = None
+            for idx, url in enumerate(urls):
+                tag = f"[{idx+1}/{len(urls)}]" + ("" if idx == 0 else " [镜像]")
+                try:
+                    self.stage.emit(f"{tag} 正在下载…")
+                    self.log.emit(f"{tag} 尝试链路: {url[:80]}...")
 
-            dl = Downloader(self.url, pkg, on_progress=_progress)
-            dl.start()
-            self.log.emit(f"下载完成：{pkg.stat().st_size / 1024 / 1024:.1f} MB")
+                    # ---- 下载 ----
+                    last = [0.0]
+                    def _progress(done: int, total: int):
+                        now = time.monotonic()
+                        if done < total and now - last[0] < 0.1:
+                            return
+                        last[0] = now
+                        self.progress.emit(done, total)
+
+                    # 每次尝试前清空目标文件
+                    if pkg.exists():
+                        pkg.unlink()
+                    dl = Downloader(url, pkg, on_progress=_progress)
+                    dl.start()
+                    self.log.emit(f"下载完成：{pkg.stat().st_size / 1024 / 1024:.1f} MB")
+                    last_error = None
+                    break   # 成功，跳出循环
+                except Exception as e:
+                    last_error = e
+                    self.log.emit(f"{tag} 失败: {e}")
+                    continue
+
+            if last_error:
+                raise last_error
 
             # ---- 校验 ----
             self.stage.emit("正在校验更新包…")
@@ -222,6 +316,23 @@ class UpdaterWindow(QDialog):
     def _on_failed(self, msg: str):
         self.stage_label.setText(f"更新失败：{msg}")
         self._append_log(f"[错误] {msg}")
+        self._append_log("")
+        self._append_log("提示：国内直连 GitHub CDN 经常被墙。")
+        self._append_log("请手动下载更新包：")
+        self._append_log(f"  {self.worker.url}")
+        self._append_log("")
+        self._append_log("已为你打开浏览器到 Release 页面，并复制了下载链接。")
+
+        # 复制下载链接到剪贴板
+        from PyQt6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self.worker.url)
+
+        # 自动打开浏览器到 Release 页面
+        import webbrowser
+        release_url = self.worker.url.replace(
+            "/releases/download/", "/releases/tag/").rsplit("/", 1)[0]
+        webbrowser.open(release_url)
+
         self.btn_close.setVisible(True)
 
     def _append_log(self, line: str):
@@ -236,8 +347,15 @@ def main():
     parser.add_argument("--exe-name", default="IN-code.exe")
     args = parser.parse_args()
 
+    # 启动时读取系统代理并注入环境变量（必须在 requests 任何调用之前）
+    proxy = apply_proxy_to_env()
+
     app = QApplication(sys.argv)
     win = UpdaterWindow(args.url, args.version, args.install_dir, args.exe_name)
+    if proxy:
+        win._append_log(f"[代理] 已启用系统代理: {proxy}")
+    else:
+        win._append_log("[代理] 未检测到系统代理，直连 GitHub")
     win.show()
     sys.exit(app.exec())
 
