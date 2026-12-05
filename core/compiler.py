@@ -100,17 +100,9 @@ def find_c_compiler(lang: str) -> str | None:
 
 
 def find_java() -> tuple[str | None, str | None]:
-    """查找 JDK 的 javac 与 java：先 PATH，再 JAVA_HOME。"""
-    javac = shutil.which("javac")
-    java = shutil.which("java")
-    if javac and java:
-        return javac, java
-    home = os.environ.get("JAVA_HOME")
-    if home:
-        bin_dir = Path(home) / "bin"
-        javac = javac or (str(bin_dir / "javac.exe") if (bin_dir / "javac.exe").exists() else None)
-        java = java or (str(bin_dir / "java.exe") if (bin_dir / "java.exe").exists() else None)
-    return javac, java
+    """查找 JDK 的 javac 与 java：先 PATH，再 JAVA_HOME，最后内置 runtime/jdk。"""
+    from core.java_setup import find_java as _find
+    return _find()
 
 
 def environment_status() -> dict:

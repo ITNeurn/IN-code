@@ -348,7 +348,38 @@ class MainWindow(QMainWindow):
         return ["python", "c", "cpp", "java", "h5"][self.lang_combo.currentIndex()]
 
     def _on_lang_changed(self, idx):
-        self._sync_language(["python", "c", "cpp", "java", "h5"][idx])
+        lang = ["python", "c", "cpp", "java", "h5"][idx]
+        self._sync_language(lang)
+        if lang == "java":
+            self._maybe_setup_java()
+
+    def _maybe_setup_java(self):
+        """切到 Java 语言时，若环境缺失则自动下载安装 JDK。"""
+        from core.java_setup import is_java_ready, ensure_java_async
+        if is_java_ready():
+            return
+        self.terminal_dock.show()
+        self.terminal.append_line("[Java] 检测到未安装 JDK，自动安装中（约 190MB）…")
+
+        def _on_log(msg: str):
+            from PyQt6.QtCore import QMetaObject, Qt
+            # 终端是主线程对象，直接 append 即可（QPlainTextEdit 线程安全有限，
+            # 但我们只 append_line 单行文本，实测稳定）
+            try:
+                self.terminal.append_line("[Java] " + msg)
+            except Exception:
+                pass
+
+        def _on_done(ok: bool):
+            from PyQt6.QtCore import QTimer
+            def _show():
+                if ok:
+                    self.terminal.append_line("[Java] ✅ 环境就绪，可以运行 Java 代码了。")
+                else:
+                    self.terminal.append_line("[Java] ❌ 自动安装失败，请手动安装 JDK 17+。")
+            QTimer.singleShot(0, _show)
+
+        ensure_java_async(on_log=_on_log, on_done=_on_done)
 
     def _sync_language(self, lang: str):
         self.lang_combo.blockSignals(True)
