@@ -30,6 +30,13 @@ LIB_OPEN, LIB_CLOSE = "{UNX}", "{UNY}"
 FAIL_RE = re.compile(r"\{INX\}(.*?)\{INY\}", re.S)
 LIB_RE = re.compile(r"\{UNX\}(.*?)\{UNY\}", re.S)
 
+
+def _reasoning_effort(settings) -> str:
+    """从设置中读取翻译质量档位，映射为 reasoning_effort。
+    low / medium / high，默认 medium。"""
+    q = settings.get("translation_quality", "medium")
+    return q if q in ("low", "medium", "high") else "medium"
+
 # 系统提示词：约束模型只做"逻辑 → 代码"的翻译，不做自由发挥
 SYSTEM_PROMPT = """你是一个编程翻译器。用户会用自然语言给出完整的程序逻辑流程（步骤、条件、循环等），
 你的唯一任务是把这些逻辑忠实地翻译成 {lang} 标准源代码，不要添加用户没有描述的功能。
@@ -344,6 +351,7 @@ class AIWorker(QThread):
                     {"role": "user", "content": self.user_content},
                 ],
                 "temperature": 0.2,
+                "reasoning_effort": _reasoning_effort(self.settings),
                 "stream": False,
             },
             timeout=120,
@@ -379,6 +387,7 @@ class AIWorker(QThread):
                     {"role": "user", "content": self.user_content},
                 ],
                 "temperature": 0.2,
+                "reasoning_effort": _reasoning_effort(self.settings),
                 "stream": False,
             },
             timeout=1800,
@@ -400,6 +409,7 @@ class AIWorker(QThread):
                          "content": system_prompt(self.language)},
                         {"role": "user", "content": self.user_content},
                     ],
+                    "options": {"reasoning_effort": _reasoning_effort(self.settings)},
                     "stream": False,
                 },
                 timeout=600,
@@ -437,6 +447,7 @@ class ChatWorker(QThread):
                             headers={},
                             payload={"model": "embedded",
                                      "messages": [{"role": "user", "content": self.question}],
+                                     "reasoning_effort": _reasoning_effort(self.settings),
                                      "stream": True},
                             timeout=1800)
                         return
@@ -447,6 +458,7 @@ class ChatWorker(QThread):
                     f"{host}/api/chat",
                     payload={"model": self.settings.get("local_model", "deepseek-r1:7b"),
                              "messages": [{"role": "user", "content": self.question}],
+                             "options": {"reasoning_effort": _reasoning_effort(self.settings)},
                              "stream": True},
                     timeout=600)
             else:
@@ -459,6 +471,7 @@ class ChatWorker(QThread):
                     headers={"Authorization": f"Bearer {api_key}"},
                     payload={"model": self.settings.get("cloud_model", "deepseek-chat"),
                              "messages": [{"role": "user", "content": self.question}],
+                             "reasoning_effort": _reasoning_effort(self.settings),
                              "stream": True},
                     timeout=120)
         except Exception as e:
