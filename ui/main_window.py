@@ -301,7 +301,44 @@ class MainWindow(QMainWindow):
             self.btn_mode.setText("进入AI模式")
             self.terminal_dock.show()
         self._update_title()
+        # 「代码导入自动翻译」开关开启 + 是源码文件 + 还没有自然语言描述 → 后台调 AI 生成描述
+        if (self.settings.get("code_import_translate", False)
+                and ext in SOURCE_EXTS
+                and not project.description.strip()
+                and project.generated_code.strip()):
+            self._translate_code_to_description(project.generated_code)
         return True
+
+    def _translate_code_to_description(self, code: str):
+        """后台调用 AI，把代码翻译成自然语言描述，回填到 AI 模式。"""
+        from core.ai_client import ChatWorker
+        prompt = (
+            "请阅读以下代码，用简洁的自然语言（中文）描述这个程序的功能和运行逻辑。"
+            "不要输出代码，不要解释语法，只要一段 3-8 句话的口语化描述，"
+            "让没看过代码的人能看懂这个程序是做什么的、怎么运行的。\n\n"
+            f"代码：\n{code[:4000]}"   # 截断防止超长
+        )
+        self._translate_worker = ChatWorker(self.settings, prompt)
+        self._translate_worker.done.connect(self._on_translate_done)
+        self._translate_worker.error.connect(self._on_translate_error)
+        self._translate_worker.start()
+
+    def _on_translate_done(self, desc: str):
+        """AI 翻译完成：回填到 AI 模式描述框。"""
+        desc = desc.strip()
+        if not desc:
+            return
+        existing = self.ai_page.description()
+        new_text = f"{existing}\n\n{desc}".strip() if existing else desc
+        self.ai_page.set_description(new_text)
+        self.project.description = new_text
+
+    def _on_translate_error(self, err: str):
+        """翻译失败：不打扰用户，只在终端打一行。"""
+        try:
+            self.terminal.append_line(f"[代码导入翻译] 失败：{err}")
+        except Exception:
+            pass
 
     def _update_title(self):
         """标题栏显示当前项目文件名，便于确认文件已载入。"""
