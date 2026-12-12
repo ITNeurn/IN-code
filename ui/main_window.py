@@ -604,8 +604,17 @@ class MainWindow(QMainWindow):
             self._compile_dlg = CompileDialog(self)
             self._compile_dlg.set_stage("开始理解并编写、编译（AI解析中…）")
             self._compile_dlg.show()
+            # 把当前已有的代码作为上下文塞给 AI（实现"基于已有代码修改"）
+            existing_code = self.ai_page.code().strip()
+            hint = self._ai_hint
+            if existing_code:
+                code_ctx = (
+                    "【当前已有的代码（请在它的基础上修改，不要从零重写）】\n"
+                    f"{existing_code[:8000]}"
+                )
+                hint = f"{hint}\n\n{code_ctx}" if hint else code_ctx
             self._ai_worker = AIWorker(self.settings, desc, self._current_lang(), self,
-                                       extra_hint=self._ai_hint)
+                                       extra_hint=hint)
             self._ai_hint = ""
             self._ai_worker.finished_ok.connect(self._on_ai_done)
             self._ai_worker.start()
