@@ -309,7 +309,7 @@ class MainWindow(QMainWindow):
             self._translate_code_to_description(project.generated_code)
         return True
 
-    def _translate_code_to_description(self, code: str):
+    def _translate_code_to_description(self, code: str, filename: str = ""):
         """后台调用 AI，把代码翻译成自然语言描述，回填到 AI 模式。"""
         from core.ai_client import ChatWorker
         prompt = (
@@ -318,6 +318,10 @@ class MainWindow(QMainWindow):
             "让没看过代码的人能看懂这个程序是做什么的、怎么运行的。\n\n"
             f"代码：\n{code[:4000]}"   # 截断防止超长
         )
+        # 显示终端并打提示，让用户知道后台在翻译
+        self.terminal_dock.show()
+        name = filename or (self.project.path.name if self.project.path else "代码")
+        self.terminal.append_line(f"[代码导入翻译] 正在用 AI 翻译 {name}，请稍候…")
         self._translate_worker = ChatWorker(self.settings, prompt)
         self._translate_worker.done.connect(self._on_translate_done)
         self._translate_worker.error.connect(self._on_translate_error)
@@ -327,11 +331,13 @@ class MainWindow(QMainWindow):
         """AI 翻译完成：回填到 AI 模式描述框。"""
         desc = desc.strip()
         if not desc:
+            self.terminal.append_line("[代码导入翻译] AI 未返回内容")
             return
         existing = self.ai_page.description()
         new_text = f"{existing}\n\n{desc}".strip() if existing else desc
         self.ai_page.set_description(new_text)
         self.project.description = new_text
+        self.terminal.append_line(f"[代码导入翻译] 完成（{len(desc)} 字），已填入 AI 模式描述框")
 
     def _on_translate_error(self, err: str):
         """翻译失败：不打扰用户，只在终端打一行。"""
