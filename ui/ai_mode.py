@@ -6,14 +6,16 @@ AI 模式默认界面
   - 无"分区1/分区2"标题、无提示文字、无 AI 代码区、无终端。
   - AI 生成代码保存在内部属性中（不在 AI 模式展示），
     切换到传统模式时同步进源码编辑器对照查看。
+  - 描述编辑器复用 CodeEditor 组件，带行号，像改代码一样直观。
 """
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit
+from PyQt6.QtWidgets import QWidget, QVBoxLayout
 
 from .widgets.light_panel import LightPanel
+from .widgets.code_editor import CodeEditor
 
 
 class AIModePage(QWidget):
-    """AI 模式页面：单一大尺寸自然语言编辑区。"""
+    """AI 模式页面：单一大尺寸自然语言编辑区（带行号）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -24,8 +26,8 @@ class AIModePage(QWidget):
         panel = LightPanel()
         pl = QVBoxLayout(panel)
 
-        # 唯一工作区：自然语言流程描述（无提示文字，占满）
-        self.desc_edit = QPlainTextEdit()
+        # 唯一工作区：自然语言流程描述（复用 CodeEditor，带行号）
+        self.desc_edit = CodeEditor()
         self.desc_edit.setStyleSheet("border: none; font-size: 14px;")
         pl.addWidget(self.desc_edit)
         layout.addWidget(panel, 1)
